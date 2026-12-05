@@ -41,6 +41,9 @@ const mcp=new McpAccess(store),bot=mcp.create({...admin,workspaceDomain:'latamwa
 const botActor=mcp.authenticate(bot.secret,parseAccessPolicy('latamware.test','')).actor
 store.copyItem(botActor,infra.id,legacyItem.id,'password')
 mcp.revoke(admin,bot.connection.id)
+store.db.prepare('INSERT INTO company_mcp_clients VALUES(?,?,?,?,?,?)').run('preview-oauth-client','Grok Bot · OAuth','["https://assistant.example.test/callback"]','none',null,Date.now())
+const oauthDemo=mcp.create({...admin,workspaceDomain:'latamware.test'},{name:'Grok Bot · OAuth',allVaults:false,canWrite:false,vaultIds:[infra.id],days:30,redirectUri:'https://assistant.example.test/callback'},'http://localhost:4323','preview-oauth-client')
+store.copyItem(mcp.principal(oauthDemo.connection.id,parseAccessPolicy('latamware.test','')).actor,infra.id,legacyItem.id,'username')
 store.close()
 const socket = createSocket().listen(0, '127.0.0.1')
 await once(socket, 'listening')
@@ -53,7 +56,7 @@ const child = spawn(process.execPath, ['dist/server/entry.mjs'], { windowsHide: 
     ...process.env, NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(backendPort), VAULT_AUTH_MODE: 'google', VAULT_AUTH_ORIGIN: origin,
     AUTH_SECRET: secret, GOOGLE_AUTH_CLIENT_ID: 'synthetic-preview', GOOGLE_AUTH_CLIENT_SECRET: 'synthetic-preview',
     VAULT_ALLOWED_DOMAINS: 'latamware.test', VAULT_ALLOWED_EMAILS: '', VAULT_ADMIN_EMAILS: settings.admins.join(','),
-    VAULT_DATABASE_PATH: settings.path, VAULT_ENCRYPTION_KEYS: JSON.stringify({ v1: settings.keys.v1.toString('base64') }), VAULT_ACTIVE_KEY_ID: 'v1'
+    VAULT_DATABASE_PATH: settings.path, VAULT_ENCRYPTION_KEYS: JSON.stringify({ v1: settings.keys.v1.toString('base64') }), VAULT_ACTIVE_KEY_ID: 'v1', VAULT_AUDIT_AUTO: 'false'
 } })
 for (let attempt = 0; attempt < 100; attempt++) {
     try { await fetch(`http://127.0.0.1:${backendPort}/api/health`); break } catch { await delay(100) }

@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { companyApi, CompanyApiError } from "@logic/company-client"
 import { useI18n } from "@logic/i18n"
 import type { McpConnection, CompanyVault } from "../../interfaces/company"
+import McpPermissions from "./mcp-permissions"
 
 export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
-    const { t, language } = useI18n()
+    const { t, language } = useI18n(),
+        id = useId()
     const [connections, setConnections] = useState<McpConnection[]>([]),
         [loading, setLoading] = useState(true),
         [busy, setBusy] = useState(false),
         [error, setError] = useState("")
+    const [method, setMethod] = useState("oauth"),
+        [advanced, setAdvanced] = useState(false)
     const [name, setName] = useState(""),
         [allVaults, setAllVaults] = useState(false),
         [canWrite, setCanWrite] = useState(false),
@@ -16,9 +20,13 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
         [days, setDays] = useState(30),
         [callback, setCallback] = useState("")
     const [created, setCreated] = useState<{ connection: McpConnection; secret: string } | null>(null),
-        [copied, setCopied] = useState(false),
+        [copied, setCopied] = useState(""),
         [revoke, setRevoke] = useState<string | null>(null)
     const endpoint = typeof window === "undefined" ? "" : window.location.origin + "/api/mcp"
+    const secretHeading = useRef<HTMLHeadingElement>(null)
+    useEffect(() => {
+        if (created) secretHeading.current?.focus()
+    }, [created])
     const fail = (reason: unknown) => {
         if (reason instanceof CompanyApiError && reason.status === 401) {
             setCreated(null)
@@ -42,11 +50,19 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
             })
         return () => controller.abort()
     }, [])
+    const copy = async (value: string, label: string) => {
+        try {
+            await navigator.clipboard.writeText(value)
+            setCopied(label)
+        } catch {
+            setError("Could not copy. Please retry.")
+        }
+    }
     const create = async () => {
         if (busy) return
         setBusy(true)
         setError("")
-        setCopied(false)
+        setCopied("")
         try {
             const value = await companyApi<{ connection: McpConnection; secret: string }>(
                 "/me/mcp-connections",
@@ -57,7 +73,7 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
                     canWrite,
                     vaultIds: allVaults ? [] : selected,
                     days,
-                    redirectUri: callback.trim() || undefined
+                    redirectUri: advanced ? callback.trim() || undefined : undefined
                 }
             )
             setCreated(value)
@@ -70,14 +86,16 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
             setBusy(false)
         }
     }
-    const revokeKey = async (id: string) => {
+    const revokeKey = async (connectionId: string) => {
         if (busy) return
         setBusy(true)
         setError("")
         try {
-            await companyApi(`/me/mcp-connections/${encodeURIComponent(id)}`, "DELETE")
-            setConnections((current) => current.map((c) => (c.id === id ? { ...c, revokedAt: Date.now() } : c)))
-            if (created?.connection.id === id) setCreated(null)
+            await companyApi(`/me/mcp-connections/${encodeURIComponent(connectionId)}`, "DELETE")
+            setConnections((current) =>
+                current.map((c) => (c.id === connectionId ? { ...c, revokedAt: Date.now() } : c))
+            )
+            if (created?.connection.id === connectionId) setCreated(null)
             setRevoke(null)
         } catch (reason) {
             fail(reason)
@@ -86,21 +104,45 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
         }
     }
     return (
-        <div className="cw-dialog-body cw-mcp-connections" aria-busy={busy || loading}>
+        <div className="cw-dialog-body cw-mcp-connections">
             <p className="cw-dialog-description">
                 {t(
-                    "Create a separate connection for each bot. Every MCP action is logged as bot activity under your account."
+                    "Connect an assistant with access only to the vaults you choose. Every MCP action is recorded under your account."
                 )}
             </p>
-            <label className="cw-field">
-                <span>{t("MCP endpoint")}</span>
-                <input
-                    className="cw-input"
-                    readOnly
-                    value={endpoint}
-                    onFocus={(event) => event.currentTarget.select()}
-                />
-            </label>
+            <fieldset className="cw-mcp-fieldset">
+                <legend>{t("Connection method")}</legend>
+                <div className="cw-mcp-choice-grid">
+                    <label className="cw-mcp-choice" htmlFor={id + "oauth"}>
+                        <input
+                            id={id + "oauth"}
+                            type="radio"
+                            name="connectionMethod"
+                            value="oauth"
+                            checked={method === "oauth"}
+                            onChange={() => setMethod("oauth")}
+                        />
+                        <span>
+                            <strong>{t("Automatic OAuth")}</strong>
+                            <small>{t("Connect with a URL. No key to copy.")}</small>
+                        </span>
+                    </label>
+                    <label className="cw-mcp-choice" htmlFor={id + "key"}>
+                        <input
+                            id={id + "key"}
+                            type="radio"
+                            name="connectionMethod"
+                            value="key"
+                            checked={method === "key"}
+                            onChange={() => setMethod("key")}
+                        />
+                        <span>
+                            <strong>{t("Manual key")}</strong>
+                            <small>{t("For clients that use a bearer token.")}</small>
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
             {error && (
                 <p role="alert" className="cw-danger-text">
                     {t(error)}
@@ -108,15 +150,18 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
             )}
             {created ? (
                 <section className="cw-mcp-secret" aria-label={t("New MCP key")}>
-                    <h3>{t("Copy your key now")}</h3>
+                    <h3 tabIndex={-1} ref={secretHeading}>
+                        {t("Copy your key now")}
+                    </h3>
                     <p>
                         {t(
                             "This key is shown only once. Store it in your client’s secret settings, never in a chat message. Revoking it stops direct and OAuth access immediately."
                         )}
                     </p>
-                    <label className="cw-field">
+                    <label className="cw-field" htmlFor={id + "secret"}>
                         <span>{t("Secret key")}</span>
                         <input
+                            id={id + "secret"}
                             className="cw-input"
                             readOnly
                             type="password"
@@ -125,50 +170,83 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
                             onFocus={(event) => event.currentTarget.select()}
                         />
                     </label>
-                    <button
-                        className="cw-button cw-button-primary"
-                        onClick={() =>
-                            void navigator.clipboard
-                                .writeText(created.secret)
-                                .then(() => setCopied(true))
-                                .catch(() => setError("Could not copy. Please retry."))
-                        }
-                    >
-                        {t(copied ? "Copied" : "Copy key")}
-                    </button>
                     {created.connection.redirectUri && (
-                        <>
-                            <p>
-                                {t("OAuth client ID")}: <code>{created.connection.id}</code>
-                            </p>
-                            <p>
-                                {t(
-                                    "Use the key as the OAuth client secret. Authorization requires signing in to Vault and approving this connection."
-                                )}
-                            </p>
-                        </>
+                        <p>
+                            {t("OAuth client ID")}: <code>{created.connection.id}</code>.{" "}
+                            {t("Use the key as the OAuth client secret.")}
+                        </p>
                     )}
-                    <button
-                        className="cw-button"
-                        onClick={() => {
-                            setCreated(null)
-                            setCopied(false)
-                        }}
-                    >
-                        {t("I saved the key")}
-                    </button>
+                    <div className="cw-mcp-actions">
+                        <button
+                            type="button"
+                            className="cw-button cw-button-primary"
+                            onClick={() => void copy(created.secret, "key")}
+                        >
+                            {t(copied === "key" ? "Copied" : "Copy key")}
+                        </button>
+                        <button
+                            type="button"
+                            className="cw-button"
+                            onClick={() => {
+                                setCreated(null)
+                                setCopied("")
+                            }}
+                        >
+                            {t("I saved the key")}
+                        </button>
+                    </div>
+                </section>
+            ) : method === "oauth" ? (
+                <section className="cw-mcp-connect-guide" aria-labelledby={id + "connect-title"}>
+                    <h3 id={id + "connect-title"}>{t("Connect your assistant")}</h3>
+                    <ol className="cw-mcp-steps">
+                        <li>{t("In your assistant, add a new MCP connector with this address.")}</li>
+                        <li>{t("Choose OAuth and sign in with your Google account in Vault.")}</li>
+                        <li>{t("Review the destination, choose vaults and approve the permissions.")}</li>
+                    </ol>
+                    <label className="cw-field" htmlFor={id + "endpoint"}>
+                        <span>{t("MCP endpoint")}</span>
+                    </label>
+                    <div className="cw-mcp-endpoint">
+                        <input
+                            id={id + "endpoint"}
+                            className="cw-input"
+                            readOnly
+                            value={endpoint}
+                            onFocus={(event) => event.currentTarget.select()}
+                        />
+                        <button type="button" className="cw-button" onClick={() => void copy(endpoint, "endpoint")}>
+                            <i className="ti ti-copy" aria-hidden="true" />
+                            {t(copied === "endpoint" ? "Copied" : "Copy address")}
+                        </button>
+                    </div>
+                    <p className="cw-mcp-notice">
+                        <i className="ti ti-refresh" aria-hidden="true" />
+                        {t(
+                            "OAuth access renews automatically. Revoke the connection whenever you want to disconnect the assistant."
+                        )}
+                    </p>
                 </section>
             ) : (
                 <form
+                    className="cw-mcp-key-form"
+                    aria-labelledby={id + "key-title"}
                     onSubmit={(event) => {
                         event.preventDefault()
+                        if (!allVaults && !selected.length) {
+                            setError("Select at least one vault.")
+                            event.currentTarget.querySelector<HTMLInputElement>('input[name="vault"]')?.focus()
+                            return
+                        }
                         void create()
                     }}
                 >
-                    <h3>{t("New connection")}</h3>
-                    <label className="cw-field">
-                        <span>{t("Connection name")}</span>
+                    <h3 id={id + "key-title"}>{t("Create an access key")}</h3>
+                    <label className="cw-field" htmlFor={id + "name"}>
+                        <span>{t("Connection name (required)")}</span>
                         <input
+                            id={id + "name"}
+                            name="name"
                             className="cw-input"
                             required
                             maxLength={80}
@@ -177,129 +255,131 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
                             onChange={(event) => setName(event.currentTarget.value)}
                         />
                     </label>
-                    <fieldset className="cw-mcp-scopes">
-                        <legend>{t("Vault access")}</legend>
-                        <label>
-                            <input
-                                type="checkbox"
-                                checked={allVaults}
-                                onChange={(event) => setAllVaults(event.currentTarget.checked)}
-                            />
-                            {t("All your vaults, including future access")}
-                        </label>
-                        {!allVaults &&
-                            vaults.map((vault) => (
-                                <label key={vault.id}>
+                    <McpPermissions
+                        vaults={vaults}
+                        allVaults={allVaults}
+                        setAllVaults={setAllVaults}
+                        canWrite={canWrite}
+                        setCanWrite={setCanWrite}
+                        selected={selected}
+                        setSelected={(value) => {
+                            setSelected(value)
+                            setError("")
+                        }}
+                    />
+                    <fieldset className="cw-mcp-fieldset">
+                        <legend>{t("Key expiration")}</legend>
+                        <div className="cw-mcp-duration">
+                            {[7, 30, 90].map((d) => (
+                                <label className="cw-mcp-choice" htmlFor={id + "days" + d} key={d}>
                                     <input
-                                        type="checkbox"
-                                        checked={selected.includes(vault.id)}
-                                        onChange={({ currentTarget: { checked } }) =>
-                                            setSelected((current) =>
-                                                checked
-                                                    ? [...current, vault.id]
-                                                    : current.filter((id) => id !== vault.id)
-                                            )
-                                        }
+                                        id={id + "days" + d}
+                                        type="radio"
+                                        name="days"
+                                        value={d}
+                                        checked={days === d}
+                                        onChange={() => setDays(d)}
                                     />
-                                    {vault.name}
+                                    <span>{t("{{days}} days", { days: d })}</span>
                                 </label>
                             ))}
-                        {!allVaults && !vaults.length && (
-                            <p>
-                                {t(
-                                    "Create or join a vault first, or choose all-vaults access to allow creating vaults."
-                                )}
-                            </p>
-                        )}
+                        </div>
                     </fieldset>
-                    <label className="cw-mcp-toggle">
-                        <input
-                            type="checkbox"
-                            checked={canWrite}
-                            onChange={(event) => setCanWrite(event.currentTarget.checked)}
-                        />
-                        {t("Allow generating and saving passwords")}
-                    </label>
-                    <p className="cw-dialog-description">
-                        {t(
-                            allVaults && canWrite
-                                ? "This connection can also create vaults owned by you."
-                                : "Creating vaults requires all-vaults access and write permission. Shared-vault roles still apply."
-                        )}
-                    </p>
-                    <label className="cw-field">
-                        <span>{t("Key expiration")}</span>
-                        <select
-                            className="cw-input"
-                            value={days}
-                            onChange={(event) => setDays(Number(event.currentTarget.value))}
-                        >
-                            {[7, 30, 90].map((d) => (
-                                <option key={d} value={d}>
-                                    {t("{{days}} days", { days: d })}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <details className="cw-mcp-help">
-                        <summary>{t("ChatGPT web / OAuth settings")}</summary>
-                        <p>
-                            {t(
-                                "For ChatGPT web, copy its exact OAuth callback URL here before creating the connection. Then configure the generated client ID and key as the client secret. Clients that accept bearer tokens can use the key directly."
-                            )}
+                    <button
+                        type="button"
+                        className="cw-mcp-disclosure"
+                        aria-expanded={advanced}
+                        aria-controls={id + "advanced"}
+                        onClick={() => setAdvanced(!advanced)}
+                    >
+                        <i className={"ti ti-chevron-" + (advanced ? "up" : "down")} aria-hidden="true" />
+                        {t("Configure OAuth manually")}
+                    </button>
+                    <div id={id + "advanced"} className="cw-mcp-advanced" hidden={!advanced}>
+                        <p className="cw-mcp-hint">
+                            {t("Only for clients that require a preconfigured OAuth client ID and secret.")}
                         </p>
-                        <label className="cw-field">
+                        <label className="cw-field" htmlFor={id + "callback"}>
                             <span>{t("OAuth callback URL (optional)")}</span>
                             <input
+                                id={id + "callback"}
+                                name="redirectUri"
                                 className="cw-input"
                                 type="url"
                                 maxLength={2000}
                                 value={callback}
+                                autoCapitalize="none"
+                                spellCheck={false}
                                 onChange={(event) => setCallback(event.currentTarget.value)}
                             />
                         </label>
-                    </details>
-                    <button
-                        className="cw-button cw-button-primary"
-                        disabled={busy || !name.trim() || (!allVaults && !selected.length)}
-                    >
-                        {t(busy ? "Creating connection..." : "Create connection")}
-                    </button>
+                    </div>
+                    <div className="cw-mcp-actions">
+                        <button type="submit" className="cw-button cw-button-primary" disabled={busy}>
+                            {t(busy ? "Creating connection..." : "Create connection")}
+                        </button>
+                    </div>
                 </form>
             )}
-            <section>
-                <h3>{t("Your connections")}</h3>
+            <p className="cw-mcp-copy-status" role="status">
+                {copied ? t("Copied") : ""}
+            </p>
+            <section className="cw-mcp-connections-list" aria-labelledby={id + "connections-title"} aria-busy={loading}>
+                <h3 id={id + "connections-title"}>{t("Your connections")}</h3>
                 {loading ? (
                     <p role="status">{t("Loading…")}</p>
                 ) : !connections.length ? (
-                    <p>{t("No MCP connections yet.")}</p>
+                    <div className="cw-mcp-empty">
+                        <i className="ti ti-plug" aria-hidden="true" />
+                        <p>{t("No assistants connected yet.")}</p>
+                        <span>
+                            {t("After you approve a connection, it appears here so you can review or revoke it.")}
+                        </span>
+                    </div>
                 ) : (
                     <ul className="cw-mcp-list">
                         {connections.map((connection) => {
-                            const active = !connection.revokedAt && connection.expiresAt > Date.now()
+                            const active =
+                                !connection.revokedAt &&
+                                (connection.expiresAt === null || connection.expiresAt > Date.now())
                             return (
                                 <li key={connection.id}>
-                                    <div>
+                                    <div className="cw-mcp-connection-heading">
                                         <strong>{connection.name}</strong>
-                                        <span className="cw-role">
+                                        <span className="cw-role" data-active={active}>
                                             {t(active ? "Active" : connection.revokedAt ? "Revoked" : "Expired")}
                                         </span>
                                     </div>
                                     <p>
-                                        {t(
-                                            connection.allVaults
-                                                ? "All your vaults, including future access"
-                                                : "Selected vaults only"
-                                        )}{" "}
-                                        · {t(connection.canWrite ? "Read and create" : "Read only")}
+                                        {t(connection.kind === "oauth" ? "Automatic OAuth" : "Manual key")} ·{" "}
+                                        {t(connection.canWrite ? "Read and create" : "Read only")}
                                     </p>
                                     <p>
-                                        {t("Expires")}: {new Date(connection.expiresAt).toLocaleDateString(language)} ·{" "}
-                                        <code>{connection.prefix}…</code>
+                                        {connection.allVaults
+                                            ? t("All your vaults, including future access")
+                                            : connection.vaultIds
+                                                  .map(
+                                                      (vaultId) =>
+                                                          vaults.find((v) => v.id === vaultId)?.name ??
+                                                          t("Unavailable vault")
+                                                  )
+                                                  .join(", ") || t("Selected vaults only")}
                                     </p>
-                                    {connection.redirectUri && (
+                                    <p>
+                                        {connection.expiresAt === null
+                                            ? t("Until you revoke it")
+                                            : `${t("Expires")}: ${new Date(connection.expiresAt).toLocaleDateString(language)}`}
+                                        {connection.kind !== "oauth" && (
+                                            <>
+                                                {" "}
+                                                · <code>{connection.prefix}…</code>
+                                            </>
+                                        )}
+                                    </p>
+                                    {connection.kind === "oauth" && connection.redirectUri && (
                                         <p>
-                                            {t("OAuth client ID")}: <code>{connection.id}</code>
+                                            {t("Authorization destination")}:{" "}
+                                            <strong>{new URL(connection.redirectUri).host}</strong>
                                         </p>
                                     )}
                                     {connection.lastUsedAt && (
@@ -309,30 +389,40 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
                                     )}
                                     {active &&
                                         (revoke === connection.id ? (
-                                            <div role="group" aria-label={t("Confirm revocation")}>
+                                            <div
+                                                className="cw-mcp-revoke"
+                                                role="group"
+                                                aria-label={t("Confirm revocation")}
+                                            >
                                                 <p>
                                                     {t(
                                                         "This disconnects the bot immediately. Reconnect it with a new key if needed."
                                                     )}
                                                 </p>
-                                                <button
-                                                    className="cw-button cw-danger-text"
-                                                    disabled={busy}
-                                                    onClick={() => void revokeKey(connection.id)}
-                                                >
-                                                    {t("Confirm revocation")}
-                                                </button>
-                                                <button
-                                                    className="cw-button"
-                                                    disabled={busy}
-                                                    onClick={() => setRevoke(null)}
-                                                >
-                                                    {t("Cancel")}
-                                                </button>
+                                                <div className="cw-mcp-actions">
+                                                    <button
+                                                        type="button"
+                                                        className="cw-button cw-danger-text"
+                                                        disabled={busy}
+                                                        onClick={() => void revokeKey(connection.id)}
+                                                    >
+                                                        {t("Confirm revocation")}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="cw-button"
+                                                        disabled={busy}
+                                                        onClick={() => setRevoke(null)}
+                                                    >
+                                                        {t("Cancel")}
+                                                    </button>
+                                                </div>
                                             </div>
                                         ) : (
                                             <button
-                                                className="cw-button cw-danger-text"
+                                                type="button"
+                                                className="cw-button cw-mcp-revoke-trigger"
+                                                disabled={busy}
                                                 onClick={() => setRevoke(connection.id)}
                                             >
                                                 {t("Revoke connection")}
@@ -344,22 +434,6 @@ export default function McpConnections({ vaults }: { vaults: CompanyVault[] }) {
                     </ul>
                 )}
             </section>
-            <details className="cw-mcp-help">
-                <summary>{t("How to connect a bot")}</summary>
-                <ol>
-                    <li>{t("Create a key with a name for this bot and the minimum vault access it needs.")}</li>
-                    <li>
-                        {t(
-                            "Use Streamable HTTP with the MCP endpoint. Set Authorization: Bearer YOUR_KEY in the client’s secret settings."
-                        )}
-                    </li>
-                    <li>
-                        {t(
-                            "Use list_vaults and list_items to find an entry, then read_password or read_username. With write permission, use create_password; create_vault also requires all-vaults access."
-                        )}
-                    </li>
-                </ol>
-            </details>
         </div>
     )
 }
