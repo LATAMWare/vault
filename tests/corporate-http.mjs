@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { encode } from '@auth/core/jwt'
-import { randomBytes } from 'node:crypto'
+import { randomBytes,createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -123,7 +123,7 @@ await withServer(true, async ({ origin, secret }) => {
         const response = await fetch(origin + '/api/access', { headers })
         assert.equal(response.status, permitted ? 200 : 401, email)
         if (permitted) {
-            assert.deepEqual(await response.json(), { user: { id: 'synthetic-' + email, email, isAdmin: false } })
+            assert.deepEqual(await response.json(), { user: { id: 'synthetic-' + email, email, isAdmin: false,...(hd?{workspaceDomain:hd}:{}) } })
             const page = await fetch(origin, { headers, redirect: 'manual' })
             assert.equal(page.status, 200)
             assert.equal(page.headers.get('cache-control'), 'no-store')
@@ -177,6 +177,45 @@ await withServer(true, async ({ origin, secret }) => {
     const credential = { kind: 'password', title: 'Synthetic hosting', username: 'test-user', password: 'synthetic-credential-123!', url: 'https://example.test', notes: 'synthetic notes' }
     const saved = await api(admin, `/vaults/${id}/items`, 'POST', { content: credential })
     assert.equal(saved.status, 200)
+    const mcpConnection=await api(admin,'/me/mcp-connections','POST',{name:'Synthetic HTTP Bot',allVaults:false,canWrite:true,vaultIds:[id],days:7})
+    assert.equal(mcpConnection.status,200)
+    const mcpHeaders={Authorization:'Bearer '+mcpConnection.data.secret,Accept:'application/json, text/event-stream','Content-Type':'application/json','MCP-Protocol-Version':'2025-11-25'}
+    const mcpCall=async(name,args)=>{const response=await fetch(origin+'/api/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:42,method:'tools/call',params:{name,arguments:args}})});return{status:response.status,data:await response.json()}}
+    const cookieOnlyMcp=await fetch(origin+'/api/mcp',{method:'POST',headers:{cookie:admin,'Content-Type':'application/json'},body:'{}'})
+    assert.equal(cookieOnlyMcp.status,401,await cookieOnlyMcp.text())
+    assert.equal((await fetch(origin+'/.well-known/oauth-authorization-server')).status,200)
+    assert.equal((await fetch(origin+'/.well-known/oauth-protected-resource/api/mcp')).status,200)
+    const mcpRead=await mcpCall('read_password',{vault_id:id,item_id:saved.data.id})
+    assert.equal(mcpRead.status,200);assert.equal(JSON.parse(mcpRead.data.result.content[0].text).value,credential.password)
+    const mcpWrite=await mcpCall('create_password',{vault_id:id,title:'Created by HTTP bot'})
+    assert.equal(mcpWrite.status,200);assert.ok(JSON.parse(mcpWrite.data.result.content[0].text).id)
+    const mcpItem=JSON.parse(mcpWrite.data.result.content[0].text)
+    assert.equal((await api(admin,`/vaults/${id}/items/${mcpItem.id}`,'DELETE',{version:mcpItem.version})).status,200)
+    assert.equal((await mcpCall('create_vault',{name:'Denied scope'})).data.result.isError,true)
+    assert.ok((await api(admin,`/vaults/${id}/audit/events?source=mcp`)).data.entries.some(entry=>entry.source==='mcp'&&entry.connection==='Synthetic HTTP Bot'))
+    assert.equal((await api(admin,`/me/mcp-connections/${mcpConnection.data.connection.id}`,'DELETE')).status,200)
+    assert.equal((await mcpCall('list_vaults',{})).status,401)
+    console.log('PASS: real MCP routing, bearer authentication, scoped writes, OAuth discovery and bot audit attribution')
+    const callback='https://client.example.test/callback'
+    const oauthKey=await api(admin,'/me/mcp-connections','POST',{name:'Synthetic OAuth Bot',allVaults:false,canWrite:false,vaultIds:[id],days:7,redirectUri:callback})
+    assert.equal(oauthKey.status,200)
+    const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url')
+    const authQuery=new URLSearchParams({client_id:oauthKey.data.connection.id,redirect_uri:callback,response_type:'code',code_challenge_method:'S256',code_challenge:challenge,state:'fixture-state',resource:origin+'/api/mcp',scope:'vault:access'})
+    const authStart=await fetch(origin+'/api/mcp/oauth/authorize?'+authQuery,{headers:{cookie:admin},redirect:'manual'})
+    assert.equal(authStart.status,303)
+    const authCookies=authStart.headers.getSetCookie().map(v=>v.split(';')[0]).join('; '),consentCookie=admin+'; '+authCookies
+    const consentPage=await fetch(origin+'/mcp/authorize',{headers:{cookie:consentCookie}})
+    assert.equal(consentPage.status,200);assert.ok((await consentPage.text()).includes('Synthetic OAuth Bot'))
+    const requestId=decodeURIComponent(authCookies.match(/vault_mcp_request=([^;]+)/)[1])
+    const approved=await fetch(origin+'/api/mcp/oauth/consent',{method:'POST',headers:{cookie:consentCookie,Origin:origin,'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({request:requestId,decision:'allow'}),redirect:'manual'})
+    assert.equal(approved.status,303)
+    const redirect=new URL(approved.headers.get('location'));assert.equal(redirect.origin,new URL(callback).origin);assert.equal(redirect.searchParams.get('state'),'fixture-state')
+    const tokenResult=await fetch(origin+'/api/mcp/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:oauthKey.data.connection.id,client_secret:oauthKey.data.secret,resource:origin+'/api/mcp',grant_type:'authorization_code',code:redirect.searchParams.get('code'),code_verifier:verifier,redirect_uri:callback})})
+    assert.equal(tokenResult.status,200);const oauthTokens=await tokenResult.json()
+    const oauthRead=await fetch(origin+'/api/mcp',{method:'POST',headers:{...mcpHeaders,Authorization:'Bearer '+oauthTokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:43,method:'tools/call',params:{name:'read_password',arguments:{vault_id:id,item_id:saved.data.id}}})})
+    assert.equal(oauthRead.status,200);assert.equal(JSON.parse((await oauthRead.json()).result.content[0].text).value,credential.password)
+    await api(admin,`/me/mcp-connections/${oauthKey.data.connection.id}`,'DELETE')
+    console.log('PASS: real OAuth authorization page, owner consent, PKCE exchange and bearer MCP read')
     assert.equal((await api(reader, `/vaults/${id}`)).status, 404)
     assert.equal((await api(admin, `/vaults/${id}/members`, 'POST', { email: 'dapris12@gmail.com', role: 'reader' })).status, 200)
     assert.equal((await api(reader, `/vaults/${id}/audit/events`)).status,403)
@@ -237,6 +276,9 @@ await withServer(true, async ({ origin, secret }) => {
     await delay(5)
     editor = await makeCookie('gorguesraul01@gmail.com')
     assert.equal((await api(editor)).status, 200)
+    // Synthetic tokens are minted in the parent process. Allow Windows clock
+    // granularity between processes before comparing against server revocation.
+    await delay(30)
     assert.equal((await api(editor, '/me/revoke-sessions', 'POST')).status, 200)
     assert.equal((await api(editor)).status, 401)
     console.log('PASS: corporate Google identities, shared encrypted data, all permission checks, CSRF, edit conflicts, recovery and session revocation')

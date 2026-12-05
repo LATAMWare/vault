@@ -1,0 +1,15 @@
+---
+import Layout from "../../layouts/home.layout.astro"
+import { pendingAuthorization,oauthCookie } from "../../server/mcp-oauth"
+import { CompanyError } from "../../server/company-store"
+import McpConsent from "../../components/company/mcp-consent"
+let details
+let error=""
+try{details=pendingAuthorization(Astro.locals.companyUser!,Astro.cookies.get(oauthCookie)?.value??'')}
+catch(reason){error=reason instanceof CompanyError?reason.message:'OAuth request failed.';Astro.cookies.delete(oauthCookie,{path:'/'})}
+Astro.response.headers.set('Cache-Control','no-store')
+Astro.response.headers.set('Referrer-Policy','no-referrer')
+---
+<Layout><McpConsent error={error} requestId={details?.pending.id??''} name={details?.principal.key.name??''}
+    allVaults={Boolean(details?.principal.key.all_vaults)} canWrite={Boolean(details?.principal.key.can_write)}
+    vaults={details?details.access.vaults(details.principal).map(v=>v.name):[]} client:load /></Layout>
