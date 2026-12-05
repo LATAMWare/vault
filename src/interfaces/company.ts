@@ -57,8 +57,9 @@ export interface McpConnection {
     canWrite: boolean
     vaultIds: string[]
     createdAt: number
-    expiresAt: number
+    expiresAt: number | null
     lastUsedAt: number | null
     revokedAt: number | null
     redirectUri: string | null
+    kind?: "key" | "oauth"
 }

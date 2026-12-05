@@ -115,18 +115,23 @@ Herramientas disponibles:
 
 Cada acción MCP se registra como **Bot · MCP**, con el correo del propietario, ID público de la key y nombre de conexión. Las acciones con sesión de la web figuran como **Usuario · Web**. Actividad permite filtrar por origen. Se registran también solicitudes y operaciones denegadas de conexiones autenticadas; las keys desconocidas no se atribuyen a una persona. Nunca se guardan passwords, keys completas ni argumentos de herramientas en los logs. El nombre de cliente que diga el bot no determina su identidad. Los nuevos sellos de actividad incluyen el contexto MCP y conservan compatibilidad con los sellos anteriores.
 
-### ChatGPT web y clientes OAuth
+### Conectar desde la URL con OAuth
 
-ChatGPT web no acepta una key estática como encabezado personalizado. Para estos clientes se incluye OAuth con **cliente preconfigurado por conexión**, PKCE S256 obligatorio, consentimiento del dueño en Vault, resource binding, códigos de un solo uso y refresh tokens rotativos. Los tokens también están ligados a la misma key, vencimiento y permisos; no amplían el acceso.
+El servidor publica **registro dinámico RFC 7591** en `/register` (también `/api/mcp/oauth/register`) y anuncia `registration_endpoint` en `/.well-known/oauth-authorization-server`. El cliente puede registrarse, iniciar el flujo y abrir Vault para que el usuario entre con Google y apruebe **sus propias bóvedas y permisos**. Registrar software nunca concede acceso a datos. El consentimiento muestra el correo, el nombre indicado por el cliente y el host de retorno; ese nombre no acredita la identidad del software.
 
-1. En el cliente, obtené su URL exacta de retorno OAuth.
-2. En **Conexiones MCP → ChatGPT web / Configuración OAuth**, pegá esa URL antes de generar la key.
-3. Configurá el endpoint MCP, el **ID de cliente OAuth** generado y la **key como secreto del cliente**. No son las credenciales del cliente OAuth de Google.
-4. Completá el inicio con Google en Vault y aprobá el acceso mostrado. Cancelar no concede acceso.
+1. En el asistente, agregá un conector con `https://TU_DOMINIO/api/mcp` y elegí OAuth.
+2. Iniciá sesión en Vault y revisá el destino de la autorización.
+3. Elegí bóvedas y permiso de lectura o creación, y aprobá. La conexión aparece en **Conexiones MCP** para revisarla o revocarla.
 
-El servidor publica `/.well-known/oauth-authorization-server` y `/.well-known/oauth-protected-resource/api/mcp`. No ofrece registro dinámico de clientes: elegí la configuración OAuth manual con el ID y secreto de tu conexión. El access token vence a los 15 minutos o antes si vence la key; el refresh token solo funciona mientras siga vigente esa conexión y se reemplaza en cada uso. No hace falta agregar permisos de Google ni cambiar su OAuth client. La disponibilidad de MCP y la configuración manual dependen de cada cliente/plan.
+Las conexiones dinámicas no requieren una key manual ni regenerarla cada 90 días: su autorización continúa **hasta que se revoque**, se deshabilite el usuario, se cierren todas sus sesiones o deje de cumplir la política de acceso. El access token dura 15 minutos y los refresh tokens rotan en cada uso, invalidando los anteriores. Reutilizar un refresh token ya consumido revoca esa autorización y su token de reemplazo. Compartir el mismo cliente entre usuarios crea autorizaciones separadas. Solo se guardan hashes de secretos y tokens. Los permisos se comprueban en cada operación y los roles de bóvedas compartidas siguen aplicándose.
 
-Referencias: [MCP: autorización](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OpenAI: autenticación MCP](https://developers.openai.com/plugins/build/auth), [SDK oficial TypeScript](https://ts.sdk.modelcontextprotocol.io/server).
+Se admiten clientes públicos con `token_endpoint_auth_method: none` y clientes confidenciales con `client_secret_basic` o `client_secret_post`. Siempre se exige PKCE S256, URI de retorno exacta, resource binding y códigos de un solo uso. Las URI de retorno requieren HTTPS; HTTP solo se admite para loopback de aplicaciones nativas. No se descargan logotipos ni metadatos desde URLs indicadas por el cliente. El registro tiene un máximo global de 120 clientes/hora y 2000 registros conservados; los registros sin autorizaciones ni solicitudes pendientes se eliminan a los 7 días. Los registros con acceso aprobado se conservan para mantener la vinculación de los tokens y la auditoría. Las solicitudes pendientes expiran a los 10 minutos y tienen límites por cliente y globales.
+
+Para clientes antiguos continúa disponible **Key manual → Configurar OAuth manualmente** con URL de retorno exacta, ID de cliente y key como secreto. Estas conexiones conservan el vencimiento de su key (7/30/90 días). No se reutilizan las credenciales OAuth de Google ni se agregan scopes de Google.
+
+La migración de esquema 4 a 5 es aditiva: conserva keys, datos cifrados, tokens manuales y sellos previos. La disponibilidad de conectores y su configuración depende del cliente/plan; la compatibilidad con un cliente externo debe comprobarse después de desplegar.
+
+Referencias: [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591.html), [MCP: registro de clientes](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration). DCR se mantiene para compatibilidad con clientes que lo requieren; la especificación MCP actual recomienda Client ID Metadata Documents para nuevas integraciones. Este servidor no anuncia soporte CIMD.
 
 ## Languages
 

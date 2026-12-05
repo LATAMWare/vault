@@ -80,7 +80,7 @@ export class CompanyStore {
         this.db = new DatabaseSync(settings.path)
         try {
             const schemaVersion = (this.db.prepare("PRAGMA user_version").get() as Row).user_version
-            if (schemaVersion > 4) throw new Error("Unsupported company database version")
+            if (schemaVersion > 5) throw new Error("Unsupported company database version")
             if (process.platform !== "win32") chmodSync(settings.path, 0o600)
             this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS company_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -140,7 +140,31 @@ export class CompanyStore {
                     token_hash TEXT PRIMARY KEY,refresh_hash TEXT NOT NULL UNIQUE,
                     key_id TEXT NOT NULL REFERENCES company_mcp_keys(id),expires_at INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS company_mcp_user_keys ON company_mcp_keys(user_id);
-                PRAGMA user_version=4;`)
+                CREATE TABLE IF NOT EXISTS company_mcp_clients (
+                    id TEXT PRIMARY KEY,name TEXT NOT NULL,redirect_uris TEXT NOT NULL,
+                    auth_method TEXT NOT NULL,secret_hash TEXT,created_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS company_mcp_client_requests (
+                    id TEXT PRIMARY KEY,client_id TEXT NOT NULL REFERENCES company_mcp_clients(id) ON DELETE CASCADE,
+                    redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,state TEXT NOT NULL,expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS company_mcp_used_refresh (
+                    token_hash TEXT PRIMARY KEY,key_id TEXT NOT NULL REFERENCES company_mcp_keys(id),
+                    client_id TEXT NOT NULL REFERENCES company_mcp_clients(id));`)
+            // Additive migration keeps existing personal keys, tokens and sealed activity intact.
+            for (const [table, column, definition] of [
+                ["company_mcp_keys", "connection_type", "TEXT NOT NULL DEFAULT 'key'"],
+                ["company_mcp_keys", "oauth_client_id", "TEXT"],
+                ["company_mcp_oauth_codes", "client_id", "TEXT"],
+                ["company_mcp_oauth_tokens", "client_id", "TEXT"]
+            ]) {
+                if (
+                    !this.db
+                        .prepare(`PRAGMA table_info(${table})`)
+                        .all()
+                        .some((row) => row.name === column)
+                )
+                    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+            }
+            this.db.exec("PRAGMA user_version=5")
             for (const row of this.all("SELECT id,wrapped_key FROM company_vaults"))
                 unwrapKey(row.wrapped_key, row.id, settings.keys)
         } catch (error) {
@@ -149,7 +173,7 @@ export class CompanyStore {
         }
     }
     close() {
-        this.db.close()
+        if (this.db.isOpen) this.db.close()
     }
     private one(sql: string, ...values: (string | number | null)[]): Row | undefined {
         return this.db.prepare(sql).get(...values) as Row | undefined

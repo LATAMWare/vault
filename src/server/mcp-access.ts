@@ -19,6 +19,8 @@ type KeyRow = {
     redirect_uri: string | null
     issued_email: string
     workspace_domain: string | null
+    connection_type: "key" | "oauth"
+    oauth_client_id: string | null
 }
 export type McpPrincipal = { actor: CompanyUser; key: KeyRow }
 
@@ -41,10 +43,11 @@ export class McpAccess {
                 }[]
             ).map((v) => v.vault_id),
             createdAt: row.created_at,
-            expiresAt: row.expires_at,
+            expiresAt: row.connection_type === "oauth" ? null : row.expires_at,
             lastUsedAt: row.last_used_at,
             revokedAt: row.revoked_at,
-            redirectUri: row.redirect_uri
+            redirectUri: row.redirect_uri,
+            kind: row.connection_type
         }))
     }
     create(
@@ -57,7 +60,8 @@ export class McpAccess {
             days?: unknown
             redirectUri?: unknown
         },
-        origin: string
+        origin: string,
+        oauthClientId?: string
     ) {
         const name = typeof input.name === "string" ? input.name.trim() : ""
         if (
@@ -101,7 +105,8 @@ export class McpAccess {
             }
         }
         const db = this.store.db
-        db.exec("BEGIN IMMEDIATE")
+        const ownTransaction = !db.isTransaction
+        if (ownTransaction) db.exec("BEGIN IMMEDIATE")
         try {
             const count = db
                 .prepare(
@@ -112,32 +117,34 @@ export class McpAccess {
             const id = randomUUID(),
                 secret = newToken("lv_mcp_"),
                 now = Date.now(),
-                expiresAt = now + Number(input.days) * 86400000
+                expiresAt = oauthClientId ? Number.MAX_SAFE_INTEGER : now + Number(input.days) * 86400000
             db.prepare(
-                `INSERT INTO company_mcp_keys(id,user_id,name,token_hash,prefix,all_vaults,can_write,created_at,expires_at,redirect_uri,issued_email,workspace_domain)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`
+                `INSERT INTO company_mcp_keys(id,user_id,name,token_hash,prefix,all_vaults,can_write,created_at,expires_at,redirect_uri,issued_email,workspace_domain,connection_type,oauth_client_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
             ).run(
                 id,
                 actor.id,
                 name,
                 tokenHash(secret),
-                secret.slice(0, 15),
+                oauthClientId ? "OAuth" : secret.slice(0, 15),
                 Number(input.allVaults),
                 Number(input.canWrite),
                 now,
                 expiresAt,
                 redirect,
                 actor.email,
-                actor.workspaceDomain ?? null
+                actor.workspaceDomain ?? null,
+                oauthClientId ? "oauth" : "key",
+                oauthClientId ?? null
             )
             if (!input.allVaults)
                 for (const vaultId of vaultIds)
                     db.prepare("INSERT INTO company_mcp_scopes(key_id,vault_id) VALUES(?,?)").run(id, vaultId)
             this.store.auditAccess(actor, "mcp.key_created", name)
-            db.exec("COMMIT")
+            if (ownTransaction) db.exec("COMMIT")
             return { connection: this.list(actor).find((v) => v.id === id)!, secret }
         } catch (error) {
-            db.exec("ROLLBACK")
+            if (ownTransaction) db.exec("ROLLBACK")
             throw error
         }
     }
@@ -194,24 +201,27 @@ export class McpAccess {
         if (secret.length > 200) throw new CompanyError(401, "MCP access is invalid, expired or revoked.")
         let row: { id: string } | undefined
         if (/^lv_mcp_[A-Za-z0-9_-]{43}$/.test(secret))
-            row = this.store.db.prepare("SELECT id FROM company_mcp_keys WHERE token_hash=?").get(tokenHash(secret)) as
-                | { id: string }
-                | undefined
+            row = this.store.db
+                .prepare("SELECT id FROM company_mcp_keys WHERE token_hash=? AND connection_type='key'")
+                .get(tokenHash(secret)) as { id: string } | undefined
         else if (/^lv_oauth_[A-Za-z0-9_-]{43}$/.test(secret))
             row = this.store.db
                 .prepare("SELECT key_id id FROM company_mcp_oauth_tokens WHERE token_hash=? AND expires_at>?")
                 .get(tokenHash(secret), Date.now()) as { id: string } | undefined
         if (!row) throw new CompanyError(401, "MCP access is invalid, expired or revoked.")
         const principal = this.principal(row.id, policy)
+        this.limitRequests(principal)
+        return principal
+    }
+    limitRequests(principal: McpPrincipal) {
         const minute = Math.floor(Date.now() / 60000)
         const allowed = this.store.db
             .prepare(
                 `UPDATE company_mcp_keys SET request_count=CASE WHEN request_minute=? THEN request_count+1 ELSE 1 END,
             request_minute=?,last_used_at=? WHERE id=? AND (request_minute<>? OR request_count<120)`
             )
-            .run(minute, minute, Date.now(), row.id, minute)
+            .run(minute, minute, Date.now(), principal.key.id, minute)
         if (!allowed.changes) throw new CompanyError(429, "Too many MCP requests. Try again in a minute.")
-        return principal
     }
     authorize(principal: McpPrincipal, vaultId?: string, write = false, createVault = false) {
         // Never rely on a prior initialize, session ID, or the model's claims.

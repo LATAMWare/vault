@@ -42,7 +42,12 @@ const handleRequest = async (context: APIContext, next: MiddlewareNext): Promise
     }
     if (path === "/login" || path.startsWith("/api/auth/") || path === "/api/health") return next()
     // MCP authenticates every request with its own scoped credential, never a browser cookie.
-    if (path === "/api/mcp" || path.startsWith("/api/mcp/oauth/") || path.startsWith("/.well-known/oauth-"))
+    if (
+        path === "/api/mcp" ||
+        path === "/register" ||
+        path.startsWith("/api/mcp/oauth/") ||
+        path.startsWith("/.well-known/oauth-")
+    )
         return next()
     let authentication: Awaited<ReturnType<typeof readCompanySession>>
     try {
