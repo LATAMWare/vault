@@ -12,7 +12,9 @@ catch (reason) {
 }
 const vaults = details ? (details.client ? details.access.store.listVaults(Astro.locals.companyUser!) : details.access.vaults(details.principal!)) : []
 Astro.response.headers.set("Cache-Control", "no-store")
-Astro.response.headers.set("Referrer-Policy", "no-referrer")
+// Native form POSTs need their same-origin Origin header for CSRF validation.
+// Suppress referrers to external clients without making this form's Origin null.
+Astro.response.headers.set("Referrer-Policy", "same-origin")
 ---
 <Layout><McpConsent error={error} requestId={details?.pending.id ?? ""}
     name={details?.client?.name ?? details?.principal?.key.name ?? ""}

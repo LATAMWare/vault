@@ -205,10 +205,12 @@ await withServer(true, async ({ origin, secret }) => {
     assert.equal(authStart.status,303)
     const authCookies=authStart.headers.getSetCookie().map(v=>v.split(';')[0]).join('; '),consentCookie=admin+'; '+authCookies
     const consentPage=await fetch(origin+'/mcp/authorize',{headers:{cookie:consentCookie}})
+    assert.equal(consentPage.headers.get('referrer-policy'),'same-origin','native OAuth form must preserve its same-origin Origin header')
     assert.equal(consentPage.status,200);assert.ok((await consentPage.text()).includes('Synthetic OAuth Bot'))
     const requestId=decodeURIComponent(authCookies.match(/vault_mcp_request=([^;]+)/)[1])
     const approved=await fetch(origin+'/api/mcp/oauth/consent',{method:'POST',headers:{cookie:consentCookie,Origin:origin,'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({request:requestId,decision:'allow'}),redirect:'manual'})
     assert.equal(approved.status,303)
+    assert.equal(approved.headers.get('referrer-policy'),'no-referrer','external callback must not receive a referrer')
     const redirect=new URL(approved.headers.get('location'));assert.equal(redirect.origin,new URL(callback).origin);assert.equal(redirect.searchParams.get('state'),'fixture-state')
     const tokenResult=await fetch(origin+'/api/mcp/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:oauthKey.data.connection.id,client_secret:oauthKey.data.secret,resource:origin+'/api/mcp',grant_type:'authorization_code',code:redirect.searchParams.get('code'),code_verifier:verifier,redirect_uri:callback})})
     assert.equal(tokenResult.status,200);const oauthTokens=await tokenResult.json()
@@ -224,8 +226,14 @@ await withServer(true, async ({ origin, secret }) => {
     assert.equal(dynamicStart.status,303)
     const dynamicCookie=dynamicStart.headers.getSetCookie().map(v=>v.split(';')[0]).join('; '),dynamicSession=admin+'; '+dynamicCookie
     const dynamicPage=await fetch(origin+'/mcp/authorize',{headers:{cookie:dynamicSession}})
+    assert.equal(dynamicPage.headers.get('referrer-policy'),'same-origin')
     assert.equal(dynamicPage.status,200);const consentHtml=await dynamicPage.text();assert.ok(consentHtml.includes('Dynamic HTTP Bot'));assert.ok(consentHtml.includes('name="vaultAccess"'))
-    const dynamicApproved=await fetch(origin+'/api/mcp/oauth/consent',{method:'POST',headers:{cookie:dynamicSession,Origin:origin,'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({request:decodeURIComponent(dynamicCookie.match(/vault_mcp_request=([^;]+)/)[1]),decision:'allow',vaultAccess:'selected',permission:'read',vault:id}),redirect:'manual'})
+    const dynamicForm=new URLSearchParams({request:decodeURIComponent(dynamicCookie.match(/vault_mcp_request=([^;]+)/)[1]),decision:'allow',vaultAccess:'selected',permission:'read',vault:id})
+    for(const untrustedOrigin of [undefined,'null','https://attacker.example.test']) {
+        const rejected=await fetch(origin+'/api/mcp/oauth/consent',{method:'POST',headers:{cookie:dynamicSession,...(untrustedOrigin?{Origin:untrustedOrigin}:{}),'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded'},body:dynamicForm,redirect:'manual'})
+        assert.equal(rejected.status,403,'missing, opaque and foreign origins remain blocked')
+    }
+    const dynamicApproved=await fetch(origin+'/api/mcp/oauth/consent',{method:'POST',headers:{cookie:dynamicSession,Origin:origin,'Sec-Fetch-Site':'same-origin','Content-Type':'application/x-www-form-urlencoded'},body:dynamicForm,redirect:'manual'})
     assert.equal(dynamicApproved.status,303)
     const dynamicExchange=await fetch(origin+'/api/mcp/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:dynamicClient.client_id,resource:origin+'/api/mcp',grant_type:'authorization_code',code:new URL(dynamicApproved.headers.get('location')).searchParams.get('code'),code_verifier:verifier,redirect_uri:callback})})
     assert.equal(dynamicExchange.status,200);const dynamicTokens=await dynamicExchange.json()

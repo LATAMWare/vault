@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
+const port = Number(process.env.VAULT_PREVIEW_PORT ?? 4323)
+const origin = `http://localhost:${port}`
 const root = mkdtempSync(join(tmpdir(), 'latamware-company-preview-'))
 const settings = { path: join(root, 'preview.sqlite'), keys: { v1: randomBytes(32) }, activeKey: 'v1', admins: ['admin@latamware.test'] }
 const store = new CompanyStore(settings)
@@ -41,7 +43,7 @@ const mcp=new McpAccess(store),bot=mcp.create({...admin,workspaceDomain:'latamwa
 const botActor=mcp.authenticate(bot.secret,parseAccessPolicy('latamware.test','')).actor
 store.copyItem(botActor,infra.id,legacyItem.id,'password')
 mcp.revoke(admin,bot.connection.id)
-store.db.prepare('INSERT INTO company_mcp_clients VALUES(?,?,?,?,?,?)').run('preview-oauth-client','Grok Bot · OAuth','["https://assistant.example.test/callback"]','none',null,Date.now())
+store.db.prepare('INSERT INTO company_mcp_clients VALUES(?,?,?,?,?,?)').run('preview-oauth-client','Grok Bot · OAuth',JSON.stringify(['https://assistant.example.test/callback',origin+'/preview/oauth-complete']),'none',null,Date.now())
 const oauthDemo=mcp.create({...admin,workspaceDomain:'latamware.test'},{name:'Grok Bot · OAuth',allVaults:false,canWrite:false,vaultIds:[infra.id],days:30,redirectUri:'https://assistant.example.test/callback'},'http://localhost:4323','preview-oauth-client')
 store.copyItem(mcp.principal(oauthDemo.connection.id,parseAccessPolicy('latamware.test','')).actor,infra.id,legacyItem.id,'username')
 store.close()
@@ -49,8 +51,6 @@ const socket = createSocket().listen(0, '127.0.0.1')
 await once(socket, 'listening')
 const backendPort = socket.address().port
 await new Promise(resolve => socket.close(resolve))
-const port = Number(process.env.VAULT_PREVIEW_PORT ?? 4323)
-const origin = `http://localhost:${port}`
 const secret = randomBytes(48).toString('base64')
 const child = spawn(process.execPath, ['dist/server/entry.mjs'], { windowsHide: true, stdio: 'ignore', env: {
     ...process.env, NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(backendPort), VAULT_AUTH_MODE: 'google', VAULT_AUTH_ORIGIN: origin,
@@ -63,6 +63,14 @@ for (let attempt = 0; attempt < 100; attempt++) {
 }
 const proxy = createServer(async (request, response) => {
     try {
+        // A local callback lets browser QA submit Cancel without contacting an
+        // external client or displaying authorization codes, tokens or cookies.
+        if (request.url?.startsWith('/preview/oauth-complete?')) {
+            const denied = new URL(request.url,origin).searchParams.get('error') === 'access_denied'
+            response.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'})
+            response.end(denied ? '<h1>OAuth cancelado correctamente</h1><p>El formulario se envió con un origen válido. No se autorizó acceso.</p>' : '<h1>Callback de prueba recibido</h1>')
+            return
+        }
         if (request.url === '/preview/admin' || request.url === '/preview/reader') {
             const identity = request.url.endsWith('reader') ? reader : admin
             const token = await encode({ secret, salt: 'authjs.session-token', maxAge: 3600, token: {

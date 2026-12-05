@@ -229,7 +229,10 @@ export async function oauthConsent(context: APIContext) {
             throw error
         }
         context.cookies.delete(oauthCookie, { path: "/" })
-        return new Response(null, { status: 303, headers: { ...mcpHeaders, Location: redirect.href } })
+        return new Response(null, {
+            status: 303,
+            headers: { ...mcpHeaders, "Referrer-Policy": "no-referrer", Location: redirect.href }
+        })
     } catch (error) {
         return fail(error)
     }
