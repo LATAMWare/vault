@@ -94,6 +94,40 @@ The service worker is network-only. It never stores authenticated HTML, API resp
 
 Runtime HTML/redirect/error/API responses carry X-Robots-Tag noindex/nofollow and layouts include matching meta directives. Sitemap routes return 410 and no sitemap is advertised. Public HTML remains crawlable so compliant search engines can actually read noindex; robots.txt blocks API/assets and retains the prior AI-crawler exclusions. Blocking every HTML URL in robots.txt would prevent crawlers reading noindex. These are indexing instructions, not access control: authentication protects private data. Previously indexed URLs require recrawling or a Search Console removal request; removal is not instantaneous or guaranteed for noncompliant crawlers.
 
+## Conexiones MCP por usuario
+
+En modo Google, cada persona puede abrir **Conexiones MCP** y crear una conexión con nombre, vencimiento (7, 30 o 90 días), bóvedas autorizadas y permiso de escritura opcional. La key completa se muestra una sola vez; el servidor conserva únicamente su hash SHA-256. Usá una conexión distinta para cada bot. No pegues la key en una conversación: configurala como secreto del cliente.
+
+El endpoint es `https://TU_DOMINIO/api/mcp`, con transporte **Streamable HTTP** y `Authorization: Bearer TU_KEY`. Una cookie de sesión de la web no autentica MCP. El SDK oficial implementa el protocolo y recibe una instancia aislada por petición; los permisos se verifican para cada operación, incluso después de inicializar la conexión. No se aceptan keys en URLs, orígenes de navegador ajenos ni sesiones MCP como sustituto de autenticación. Cada key admite hasta 120 peticiones por minuto.
+
+Una conexión limitada solo puede usar las bóvedas seleccionadas. **Todas tus bóvedas** incluye membresías futuras del usuario; no concede acceso a todas las bóvedas de la empresa. Las escrituras respetan los roles actuales: una membresía de lectura sigue sin permitir guardar contraseñas. Solo una conexión con acceso global y escritura puede crear bóvedas, que quedan a nombre del usuario. Revocar la conexión, deshabilitar al usuario, cerrar todas sus sesiones, quitar su acceso a una bóveda o retirarlo de la política de acceso surte efecto en las próximas peticiones. El cambio de correo también invalida sus keys existentes.
+
+Herramientas disponibles:
+
+| Herramienta | Acción |
+|---|---|
+| `list_vaults` | Bóvedas autorizadas, sin credenciales |
+| `list_items` | Buscar y paginar títulos/IDs dentro de una bóveda, sin contraseñas, usuarios ni notas |
+| `read_password`, `read_username`, `read_note` | Leer un campo concreto y registrar la lectura |
+| `generate_password` | Generar una contraseña aleatoria sin guardarla; requiere escritura |
+| `create_password` | Guardar una contraseña indicada o generada; requiere escritura y rol de edición |
+| `create_vault` | Crear una bóveda; requiere acceso global y escritura |
+
+Cada acción MCP se registra como **Bot · MCP**, con el correo del propietario, ID público de la key y nombre de conexión. Las acciones con sesión de la web figuran como **Usuario · Web**. Actividad permite filtrar por origen. Se registran también solicitudes y operaciones denegadas de conexiones autenticadas; las keys desconocidas no se atribuyen a una persona. Nunca se guardan passwords, keys completas ni argumentos de herramientas en los logs. El nombre de cliente que diga el bot no determina su identidad. Los nuevos sellos de actividad incluyen el contexto MCP y conservan compatibilidad con los sellos anteriores.
+
+### ChatGPT web y clientes OAuth
+
+ChatGPT web no acepta una key estática como encabezado personalizado. Para estos clientes se incluye OAuth con **cliente preconfigurado por conexión**, PKCE S256 obligatorio, consentimiento del dueño en Vault, resource binding, códigos de un solo uso y refresh tokens rotativos. Los tokens también están ligados a la misma key, vencimiento y permisos; no amplían el acceso.
+
+1. En el cliente, obtené su URL exacta de retorno OAuth.
+2. En **Conexiones MCP → ChatGPT web / Configuración OAuth**, pegá esa URL antes de generar la key.
+3. Configurá el endpoint MCP, el **ID de cliente OAuth** generado y la **key como secreto del cliente**. No son las credenciales del cliente OAuth de Google.
+4. Completá el inicio con Google en Vault y aprobá el acceso mostrado. Cancelar no concede acceso.
+
+El servidor publica `/.well-known/oauth-authorization-server` y `/.well-known/oauth-protected-resource/api/mcp`. No ofrece registro dinámico de clientes: elegí la configuración OAuth manual con el ID y secreto de tu conexión. El access token vence a los 15 minutos o antes si vence la key; el refresh token solo funciona mientras siga vigente esa conexión y se reemplaza en cada uso. No hace falta agregar permisos de Google ni cambiar su OAuth client. La disponibilidad de MCP y la configuración manual dependen de cada cliente/plan.
+
+Referencias: [MCP: autorización](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OpenAI: autenticación MCP](https://developers.openai.com/plugins/build/auth), [SDK oficial TypeScript](https://ts.sdk.modelcontextprotocol.io/server).
+
 ## Languages
 
 The interface supports Spanish and English through i18next and react-i18next. An animated flag dropdown appears in the desktop sidebar and mobile navigation. It closes on outside click, Escape or focus leaving it, and supports arrow-key selection. Native modal dialogs trap focus, return focus on close and place initial focus in the first field. Visible keyboard focus and reduced-motion support are retained. The mobile navigation fills the viewport and animates opening/closing, with immediate transitions when reduced motion is requested. Scrollbars use a consistent custom palette and rounded thumbs across the page, dialogs and lists. Delegated custom tooltips work on hover and keyboard focus, support Escape and preserve accessible descriptions, including controls added inside dialogs. A manual language selection is stored separately from vault data under `vault:language`; otherwise the browser's language is used, with English as fallback.

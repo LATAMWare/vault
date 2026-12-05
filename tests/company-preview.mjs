@@ -1,5 +1,6 @@
 // Isolated browser QA fixture. Never shipped by Docker and never uses real OAuth, keys or data.
 import { CompanyStore } from '../src/server/company-store.ts'
+import { McpAccess } from '../src/server/mcp-access.ts'
 import { encode } from '@auth/core/jwt'
 import { parseAccessPolicy } from '../src/server/access-policy.ts'
 import { createServer } from 'node:http'
@@ -34,6 +35,12 @@ store.db.exec('BEGIN')
 for (let index = 0; index < 235; index++) store.db.prepare('INSERT INTO company_audit(vault_id,actor_id,actor_email,action,target,created_at) VALUES(?,?,?,?,?,?)')
     .run(infra.id, reader.id, reader.email, 'item.updated', `Revisión de prueba ${index + 1}`, Date.now() - (236 - index) * 60000)
 store.db.exec('COMMIT')
+// Seed a revoked, synthetic connection so source attribution can be reviewed.
+const mcp=new McpAccess(store),bot=mcp.create({...admin,workspaceDomain:'latamware.test'},
+    {name:'Grok Bot · prueba',allVaults:false,canWrite:false,vaultIds:[infra.id],days:7},'http://localhost:4323')
+const botActor=mcp.authenticate(bot.secret,parseAccessPolicy('latamware.test','')).actor
+store.copyItem(botActor,infra.id,legacyItem.id,'password')
+mcp.revoke(admin,bot.connection.id)
 store.close()
 const socket = createSocket().listen(0, '127.0.0.1')
 await once(socket, 'listening')

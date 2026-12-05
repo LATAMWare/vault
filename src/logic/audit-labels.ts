@@ -17,5 +17,19 @@ export const auditNames: Record<string, string> = {
     "user.enabled": "User enabled",
     "vault.recovered": "Administrator recovered access",
     "vault.imported": "Local vault imported",
-    "keys.rotated": "Vault key protection updated"
+    "keys.rotated": "Vault key protection updated",
+    "mcp.key_created": "MCP connection created",
+    "mcp.key_revoked": "MCP connection revoked",
+    "mcp.connected": "MCP client connected",
+    "mcp.requested": "MCP request received",
+    "mcp.tools_listed": "MCP tools listed",
+    "mcp.items_listed": "Items listed via MCP",
+    "mcp.password_generated": "Password generated via MCP",
+    "mcp.tool_completed": "MCP operation completed",
+    "mcp.tool_denied": "MCP operation denied",
+    "mcp.oauth_approved": "MCP connection authorized",
+    "mcp.oauth_denied": "MCP authorization denied",
+    "item.password_read": "Password read via MCP",
+    "item.username_read": "Username read via MCP",
+    "item.notes_read": "Note read via MCP"
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import Dropdown from "@component/global/dropdown"
 import LanguageSelector from "@component/global/language-selector"
 import InstallApp from "@component/global/install-app"
@@ -10,6 +10,7 @@ import CompanyItemForm from "./item-form"
 import AuditIntegrity from "./audit-integrity"
 import ActivityFeed from "./activity-feed"
 const CompanyMigration = lazy(() => import("./migration"))
+const McpConnections = lazy(() => import("./mcp-connections"))
 
 const roleNames = {
     owner: "Owner",
@@ -21,6 +22,7 @@ const Icon = ({ name }: { name: string }) => <i className={`ti ti-${name}`} aria
 
 export default function CompanyWorkspace({ controller: c }: { controller: CompanyController }) {
     const { t } = c
+    const [mcpOpen, setMcpOpen] = useState(false)
     const search = useRef<HTMLInputElement>(null)
     const invoker = useRef<HTMLElement | null>(null)
     useEffect(() => {
@@ -113,6 +115,16 @@ export default function CompanyWorkspace({ controller: c }: { controller: Compan
                     <span>{t("Import and export")}</span>
                 </button>
                 <InstallApp />
+                <button
+                    className="cw-nav-button"
+                    onClick={() => {
+                        setMcpOpen(true)
+                        c.setMobileNav(false)
+                    }}
+                >
+                    <Icon name="plug-connected" />
+                    <span>{t("MCP connections")}</span>
+                </button>
                 <div className="cw-language">
                     <span className="cw-language-label">
                         <Icon name="world" />
@@ -1150,6 +1162,24 @@ export default function CompanyWorkspace({ controller: c }: { controller: Compan
                             </button>
                         </div>
                     </div>
+                </CompanyDialog>
+            )}
+            {mcpOpen && (
+                <CompanyDialog
+                    returnFocus={invoker.current}
+                    title={t("MCP connections")}
+                    wide
+                    onClose={() => setMcpOpen(false)}
+                >
+                    <Suspense
+                        fallback={
+                            <p className="cw-dialog-body" role="status">
+                                {t("Loading…")}
+                            </p>
+                        }
+                    >
+                        <McpConnections vaults={c.vaults} />
+                    </Suspense>
                 </CompanyDialog>
             )}
         </div>

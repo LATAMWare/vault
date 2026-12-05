@@ -15,6 +15,7 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
     const [query, setQuery] = useState(""),
         [filter, setFilter] = useState(""),
         [action, setAction] = useState("")
+    const [source, setSource] = useState("")
     const pending = useRef<AbortController | null>(null)
     const base = vaultId ? `/vaults/${encodeURIComponent(vaultId)}/audit/events` : "/admin/audit/events"
     const load = async (number = 1, snapshot?: number) => {
@@ -23,7 +24,7 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
         pending.current = controller
         setBusy(true)
         setError("")
-        const params = new URLSearchParams({ q: filter, action, page: String(number) })
+        const params = new URLSearchParams({ q: filter, action, source, page: String(number) })
         if (snapshot !== undefined) params.set("asOf", String(snapshot))
         try {
             const page = await companyApi<Page>(`${base}?${params}`, "GET", undefined, controller.signal)
@@ -45,7 +46,7 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
         setData(emptyPage)
         void load()
         return () => pending.current?.abort()
-    }, [base, filter, action])
+    }, [base, filter, action, source])
     useEffect(() => {
         const timer = setTimeout(() => setFilter(query.trim()), 250)
         return () => clearTimeout(timer)
@@ -118,6 +119,43 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
                         </div>
                     </Dropdown>
                 </div>
+                <div className="cw-field cw-source-filter">
+                    <span>{t("Source")}</span>
+                    <Dropdown
+                        label={t("Filter by source")}
+                        popupRole="listbox"
+                        className="cw-action-dropdown"
+                        triggerClassName="cw-input cw-action-trigger"
+                        onKeyDown={keyboard}
+                        trigger={
+                            <>
+                                <span>
+                                    {t(
+                                        source === "mcp" ? "Bot · MCP" : source === "web" ? "User · Web" : "All sources"
+                                    )}
+                                </span>
+                                <i className="ti ti-chevron-down" aria-hidden="true" />
+                            </>
+                        }
+                    >
+                        <div className="cw-action-popover" role="listbox" aria-label={t("Source")}>
+                            {(["", "web", "mcp"] as const).map((value) => (
+                                <button
+                                    key={value}
+                                    role="option"
+                                    aria-selected={source === value}
+                                    onClick={(event) => {
+                                        setSource(value)
+                                        event.currentTarget.closest("details")!.open = false
+                                        event.currentTarget.closest("details")!.querySelector("summary")?.focus()
+                                    }}
+                                >
+                                    {t(value === "mcp" ? "Bot · MCP" : value === "web" ? "User · Web" : "All sources")}
+                                </button>
+                            ))}
+                        </div>
+                    </Dropdown>
+                </div>
                 <button
                     className="cw-icon-button"
                     type="button"
@@ -141,6 +179,7 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
                             <th scope="col">{t("Date")}</th>
                             <th scope="col">{t("Action")}</th>
                             <th scope="col">{t("User")}</th>
+                            <th scope="col">{t("Source")}</th>
                             <th scope="col">{t("Affected item")}</th>
                         </tr>
                     </thead>
@@ -150,6 +189,19 @@ export default function ActivityFeed({ vaultId }: { vaultId?: string }) {
                                 <td>{new Date(entry.createdAt).toLocaleString(language)}</td>
                                 <td>{t(auditNames[entry.action] ?? entry.action)}</td>
                                 <td>{entry.actor}</td>
+                                <td>
+                                    <span className="cw-role">
+                                        {t(entry.source === "mcp" ? "Bot · MCP" : "User · Web")}
+                                    </span>
+                                    {entry.connection && (
+                                        <small className="cw-audit-connection">{entry.connection}</small>
+                                    )}
+                                    {entry.keyId && (
+                                        <small className="cw-audit-connection" title={entry.keyId}>
+                                            {t("Key")}: {entry.keyId}
+                                        </small>
+                                    )}
+                                </td>
                                 <td>{entry.targetUnavailable ? t(entry.target) : entry.target}</td>
                             </tr>
                         ))}
