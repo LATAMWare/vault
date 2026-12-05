@@ -41,6 +41,9 @@ const handleRequest = async (context: APIContext, next: MiddlewareNext): Promise
         return unavailable()
     }
     if (path === "/login" || path.startsWith("/api/auth/") || path === "/api/health") return next()
+    // MCP authenticates every request with its own scoped credential, never a browser cookie.
+    if (path === "/api/mcp" || path.startsWith("/api/mcp/oauth/") || path.startsWith("/.well-known/oauth-"))
+        return next()
     let authentication: Awaited<ReturnType<typeof readCompanySession>>
     try {
         authentication = await readCompanySession(context.request, settings)
@@ -50,6 +53,9 @@ const handleRequest = async (context: APIContext, next: MiddlewareNext): Promise
     const { user, cookies } = authentication
     context.locals.corporateUser = user
     context.locals.companyUser = user
+    // Resume only our own consent page after the existing Google login. The
+    // random pending request stays in an HttpOnly cookie, never a redirect URL.
+    if (user && path === "/" && context.cookies.has("vault_mcp_request")) return context.redirect("/mcp/authorize", 303)
     const response = user
         ? await next()
         : path.startsWith("/api/")
