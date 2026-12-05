@@ -80,7 +80,7 @@ export class CompanyStore {
         this.db = new DatabaseSync(settings.path)
         try {
             const schemaVersion = (this.db.prepare("PRAGMA user_version").get() as Row).user_version
-            if (schemaVersion > 3) throw new Error("Unsupported company database version")
+            if (schemaVersion > 4) throw new Error("Unsupported company database version")
             if (process.platform !== "win32") chmodSync(settings.path, 0o600)
             this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS company_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -117,7 +117,30 @@ export class CompanyStore {
                 CREATE INDEX IF NOT EXISTS company_pending_emails ON company_members(invited_email) WHERE user_id IS NULL;
                 CREATE INDEX IF NOT EXISTS company_item_vaults ON company_items(vault_id);
                 CREATE INDEX IF NOT EXISTS company_audit_vaults ON company_audit(vault_id, id);`)
-            this.db.exec("PRAGMA user_version=3")
+            this.db.exec(`
+                CREATE TABLE IF NOT EXISTS company_mcp_keys (
+                    id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES company_users(id),name TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,prefix TEXT NOT NULL,all_vaults INTEGER NOT NULL,can_write INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,last_used_at INTEGER,revoked_at INTEGER,
+                    redirect_uri TEXT,issued_email TEXT NOT NULL,workspace_domain TEXT,
+                    request_minute INTEGER NOT NULL DEFAULT 0,request_count INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS company_mcp_scopes (
+                    key_id TEXT NOT NULL REFERENCES company_mcp_keys(id) ON DELETE CASCADE,
+                    vault_id TEXT NOT NULL REFERENCES company_vaults(id) ON DELETE CASCADE,PRIMARY KEY(key_id,vault_id));
+                CREATE TABLE IF NOT EXISTS company_audit_context (
+                    event_id INTEGER PRIMARY KEY REFERENCES company_audit(id) ON DELETE CASCADE,
+                    key_id TEXT NOT NULL,connection_name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS company_mcp_oauth_requests (
+                    id TEXT PRIMARY KEY,key_id TEXT NOT NULL REFERENCES company_mcp_keys(id),redirect_uri TEXT NOT NULL,
+                    challenge TEXT NOT NULL,state TEXT NOT NULL,expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS company_mcp_oauth_codes (
+                    code_hash TEXT PRIMARY KEY,key_id TEXT NOT NULL REFERENCES company_mcp_keys(id),
+                    redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS company_mcp_oauth_tokens (
+                    token_hash TEXT PRIMARY KEY,refresh_hash TEXT NOT NULL UNIQUE,
+                    key_id TEXT NOT NULL REFERENCES company_mcp_keys(id),expires_at INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS company_mcp_user_keys ON company_mcp_keys(user_id);
+                PRAGMA user_version=4;`)
             for (const row of this.all("SELECT id,wrapped_key FROM company_vaults"))
                 unwrapKey(row.wrapped_key, row.id, settings.keys)
         } catch (error) {
@@ -149,7 +172,7 @@ export class CompanyStore {
         }
     }
     private audit(actor: CompanyUser, action: string, target: string, vaultId: string | null = null) {
-        this.run(
+        const inserted = this.run(
             "INSERT INTO company_audit(vault_id,actor_id,actor_email,action,target,created_at) VALUES(?,?,?,?,?,?)",
             vaultId,
             actor.id,
@@ -158,8 +181,22 @@ export class CompanyStore {
             target,
             Date.now()
         )
+        if (actor.mcp)
+            this.run(
+                "INSERT INTO company_audit_context(event_id,key_id,connection_name) VALUES(?,?,?)",
+                Number(inserted.lastInsertRowid),
+                actor.mcp.keyId,
+                actor.mcp.connection
+            )
     }
-    authenticate(identity: { id: string; email: string }, authenticatedAt: number): CompanyUser {
+    auditAccess(actor: CompanyUser, action: string, target: string, vaultId: string | null = null) {
+        if (this.db.isTransaction) this.audit(actor, action, target, vaultId)
+        else this.transaction(() => this.audit(actor, action, target, vaultId))
+    }
+    authenticate(
+        identity: { id: string; email: string; workspaceDomain?: string },
+        authenticatedAt: number
+    ): CompanyUser {
         if (!Number.isFinite(authenticatedAt)) throw new CompanyError(401, "Please sign in again.")
         // Check revocation on every request, but avoid a disk write/lock on every read.
         const known = this.one("SELECT * FROM company_users WHERE id=?", identity.id)
@@ -291,7 +328,7 @@ export class CompanyStore {
             )
             if ((field === "password" || field === "username") && content.kind !== "password")
                 throw new CompanyError(400, "Invalid request.")
-            this.audit(actor, `item.${field}_copy_requested`, content.title, vaultId)
+            this.audit(actor, actor.mcp ? `item.${field}_read` : `item.${field}_copy_requested`, content.title, vaultId)
             return { value: content[field as "password" | "username" | "notes"] }
         })
     }
@@ -495,6 +532,8 @@ export class CompanyStore {
             requestedSnapshot = snapshotText === null ? null : Number(snapshotText)
         const query = input.get("q")?.trim() ?? "",
             action = input.get("action") ?? ""
+        const source = input.get("source") ?? ""
+        if (!["", "web", "mcp"].includes(source)) throw new CompanyError(400, "Invalid activity filter.")
         if (
             !/^\d+$/.test(pageText) ||
             !Number.isSafeInteger(page) ||
@@ -520,6 +559,10 @@ export class CompanyStore {
         const asOf = requestedSnapshot === null ? newest : Math.min(newest, requestedSnapshot)
         filters.push("a.id<=?")
         values.push(asOf)
+        if (source)
+            filters.push(
+                `${source === "web" ? "NOT " : ""}EXISTS(SELECT 1 FROM company_audit_context ctx WHERE ctx.event_id=a.id)`
+            )
         if (query) {
             filters.push("instr(lower(a.actor_email || ' ' || a.target),lower(?))>0")
             values.push(query)
@@ -539,10 +582,12 @@ export class CompanyStore {
         const labels = new Map<string, { target: string; targetUnavailable?: boolean }>()
         return this.all(
             `SELECT a.id,a.action,a.actor_email AS actor,a.vault_id AS vaultId,
+            CASE WHEN ac.event_id IS NULL THEN 'web' ELSE 'mcp' END AS source,
+            ac.key_id AS keyId,ac.connection_name AS connection,
             CASE WHEN a.action IN ('vault.created','vault.renamed','vault.imported','vault.recovered') AND a.target=a.vault_id
             THEN coalesce((SELECT v.name FROM company_vaults v WHERE v.id=a.vault_id),a.target)
             ELSE a.target END AS target,a.created_at AS createdAt
-            FROM company_audit a ${where} ORDER BY a.id DESC LIMIT ? OFFSET ?`,
+            FROM company_audit a LEFT JOIN company_audit_context ac ON ac.event_id=a.id ${where} ORDER BY a.id DESC LIMIT ? OFFSET ?`,
             ...params,
             limit,
             offset

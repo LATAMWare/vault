@@ -4,6 +4,7 @@ import { CompanyError, getCompanyStore } from "./company-store"
 import { readCompanySession } from "./company-session"
 import { AuditLedger } from "./audit-ledger"
 import { submitAuditDigest, upgradeAuditProof, verifyAuditProof } from "./audit-ots"
+import { McpAccess } from "./mcp-access"
 
 async function auditRequest(
     store: ReturnType<typeof getCompanyStore>,
@@ -105,7 +106,13 @@ export async function companyHandler(context: APIContext): Promise<Response> {
         const store = getCompanyStore()
         let result: unknown
         if (!parts.length && method === "GET") result = { me: actor, vaults: store.listVaults(actor) }
-        else if (parts.length === 1 && parts[0] === "vaults" && method === "POST")
+        else if (parts.join("/") === "me/mcp-connections" && method === "GET") result = new McpAccess(store).list(actor)
+        else if (parts.join("/") === "me/mcp-connections" && method === "POST")
+            result = new McpAccess(store).create(actor, body, settings.origin)
+        else if (parts[0] === "me" && parts[1] === "mcp-connections" && parts.length === 3 && method === "DELETE") {
+            new McpAccess(store).revoke(actor, parts[2])
+            result = { ok: true }
+        } else if (parts.length === 1 && parts[0] === "vaults" && method === "POST")
             result = store.createVault(actor, body.name)
         else if (parts[0] === "vaults" && parts[1]) {
             const id = parts[1]

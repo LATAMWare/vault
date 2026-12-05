@@ -3,6 +3,8 @@ export interface CompanyUser {
     id: string
     email: string
     isAdmin: boolean
+    workspaceDomain?: string
+    mcp?: { keyId: string; connection: string }
 }
 export interface CompanyVault {
     id: string
@@ -42,4 +44,21 @@ export interface AuditEntry {
     target: string
     targetUnavailable?: boolean
     createdAt: number
+    source?: "web" | "mcp"
+    keyId?: string | null
+    connection?: string | null
+}
+
+export interface McpConnection {
+    id: string
+    name: string
+    prefix: string
+    allVaults: boolean
+    canWrite: boolean
+    vaultIds: string[]
+    createdAt: number
+    expiresAt: number
+    lastUsedAt: number | null
+    revokedAt: number | null
+    redirectUri: string | null
 }

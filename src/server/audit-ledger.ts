@@ -33,8 +33,9 @@ export class AuditLedger {
     private rows(scope: string, after = 0, through = Number.MAX_SAFE_INTEGER) {
         return this.store.db
             .prepare(
-                `SELECT id,vault_id,actor_id,actor_email,action,target,created_at FROM company_audit
-            WHERE id>? AND id<=? ${scope === "global" ? "" : "AND vault_id=?"} ORDER BY id LIMIT 5001`
+                `SELECT a.id,a.vault_id,a.actor_id,a.actor_email,a.action,a.target,a.created_at,ac.key_id,ac.connection_name
+                FROM company_audit a LEFT JOIN company_audit_context ac ON ac.event_id=a.id
+            WHERE a.id>? AND a.id<=? ${scope === "global" ? "" : "AND a.vault_id=?"} ORDER BY a.id LIMIT 5001`
             )
             .all(...[after, through, ...(scope === "global" ? [] : [scope.slice(6)])]) as Record<string, any>[]
     }
@@ -43,7 +44,7 @@ export class AuditLedger {
             row.id,
             hash(
                 JSON.stringify([
-                    "latamware-audit-event-v1",
+                    row.key_id ? "latamware-audit-event-v2" : "latamware-audit-event-v1",
                     salt,
                     row.id,
                     row.vault_id,
@@ -51,7 +52,8 @@ export class AuditLedger {
                     row.actor_email,
                     row.action,
                     row.target,
-                    row.created_at
+                    row.created_at,
+                    ...(row.key_id ? ["mcp", row.key_id, row.connection_name] : [])
                 ])
             )
         ])

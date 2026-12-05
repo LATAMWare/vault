@@ -60,7 +60,7 @@ test('Auth.js sessions reject forged cookies, removed rules, expired authenticat
     const cookie = await cookieFor(identity('employee@iguapp.tur.ar', 'iguapp.tur.ar'), settings)
     const request = new Request(env.VAULT_AUTH_ORIGIN, { headers: { cookie } })
     const session = await readAuthSession(request, settings)
-    assert.deepEqual(session.user, { id: 'google-test-subject', email: 'employee@iguapp.tur.ar' })
+    assert.deepEqual(session.user, { id: 'google-test-subject', email: 'employee@iguapp.tur.ar', workspaceDomain: 'iguapp.tur.ar' })
     assert.ok(session.cookies.some(value => value.includes('HttpOnly') && value.includes('SameSite=Lax')))
     assert.equal((await readAuthSession(new Request(env.VAULT_AUTH_ORIGIN), settings)).user, null)
     const revoked = readAuthSettings({ ...env, VAULT_ALLOWED_DOMAINS: 'latamware.com', VAULT_ALLOWED_EMAILS: '' })
